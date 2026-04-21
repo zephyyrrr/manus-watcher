@@ -32,12 +32,24 @@ class GitHubRepoConfig:
     name: str
     token: str
     branch_prefix: str = "manus/"
+    branch_prefixes: tuple[str, ...] = field(default_factory=tuple)
     poll_interval_seconds: int = 30
     base_branch: str = "main"
 
     @property
     def full_name(self) -> str:
         return f"{self.owner}/{self.name}"
+
+    @property
+    def watched_branch_prefixes(self) -> tuple[str, ...]:
+        prefixes = [prefix.strip() for prefix in self.branch_prefixes if prefix.strip()]
+        if not prefixes:
+            prefixes = [self.branch_prefix.strip() or "manus/"]
+        deduped: list[str] = []
+        for prefix in prefixes:
+            if prefix not in deduped:
+                deduped.append(prefix)
+        return tuple(deduped)
 
 
 @dataclass(slots=True)
@@ -93,6 +105,23 @@ def _require_int(data: dict[str, Any], key: str, default: int) -> int:
     return value
 
 
+def _normalize_branch_prefixes(repo: dict[str, Any]) -> tuple[str, ...]:
+    branch_prefixes_raw = repo.get("branch_prefixes")
+    if isinstance(branch_prefixes_raw, str):
+        branch_prefixes = [branch_prefixes_raw]
+    elif isinstance(branch_prefixes_raw, list):
+        branch_prefixes = [item for item in branch_prefixes_raw if isinstance(item, str) and item.strip()]
+    elif branch_prefixes_raw is None:
+        branch_prefixes = []
+    else:
+        raise ConfigError("Expected 'branch_prefixes' to be a string or a list of strings.")
+
+    branch_prefix = str(repo.get("branch_prefix", "manus/")).strip() or "manus/"
+    if not branch_prefixes:
+        branch_prefixes = [branch_prefix]
+    return tuple(branch_prefixes)
+
+
 def load_config(config_path: Path, env_path: Path | None = None) -> WatcherConfig:
     config_path = config_path.expanduser().resolve()
     if env_path is not None:
@@ -129,7 +158,8 @@ def load_config(config_path: Path, env_path: Path | None = None) -> WatcherConfi
                 owner=_require_string(repo, "owner"),
                 name=_require_string(repo, "name"),
                 token=_require_string(repo, "token"),
-                branch_prefix=repo.get("branch_prefix", "manus/"),
+                branch_prefix=str(repo.get("branch_prefix", "manus/")).strip() or "manus/",
+                branch_prefixes=_normalize_branch_prefixes(repo),
                 poll_interval_seconds=_require_int(repo, "poll_interval_seconds", 30),
                 base_branch=repo.get("base_branch", "main"),
             )

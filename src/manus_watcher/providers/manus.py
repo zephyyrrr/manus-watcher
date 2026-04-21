@@ -48,6 +48,58 @@ class ManusClient:
             raise RuntimeError(f"Task detail payload missing task object for {task_id}")
         return self._normalize_task(task)
 
+    def get_waiting_details(self, task_id: str) -> dict[str, str]:
+        response = self.session.get(
+            self._url("/v2/task.listMessages"),
+            params={"task_id": task_id, "limit": 50, "order": "desc"},
+            timeout=20,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        messages = payload.get("messages", [])
+        waiting_description = ""
+        waiting_for_event_type = ""
+        assistant_message = ""
+        user_message = ""
+
+        for item in messages:
+            if not isinstance(item, dict):
+                continue
+            status_update = item.get("status_update")
+            if isinstance(status_update, dict) and str(status_update.get("agent_status", "")) == "waiting" and not waiting_description:
+                status_detail = status_update.get("status_detail") or {}
+                if isinstance(status_detail, dict):
+                    waiting_description = str(status_detail.get("waiting_description", "") or "").strip()
+                    waiting_for_event_type = str(status_detail.get("waiting_for_event_type", "") or "").strip()
+                if not waiting_description:
+                    waiting_description = str(status_update.get("description", "") or status_update.get("brief", "")).strip()
+
+            if not assistant_message:
+                assistant_payload = item.get("assistant_message")
+                if isinstance(assistant_payload, dict):
+                    assistant_message = str(assistant_payload.get("content", "") or "").strip()
+
+            if not user_message:
+                user_payload = item.get("user_message")
+                if isinstance(user_payload, dict):
+                    user_message = str(user_payload.get("content", "") or "").strip()
+
+            if waiting_description and assistant_message and user_message:
+                break
+
+        combined_parts: list[str] = []
+        for candidate in (waiting_description, assistant_message, user_message):
+            if candidate and candidate not in combined_parts:
+                combined_parts.append(candidate)
+
+        return {
+            "waiting_description": waiting_description,
+            "waiting_for_event_type": waiting_for_event_type,
+            "assistant_message": assistant_message,
+            "user_message": user_message,
+            "combined_text": "\n\n".join(combined_parts).strip(),
+        }
+
     @staticmethod
     def _normalize_task(item: dict[str, Any]) -> ManusTask:
         created_by_api_key = item.get("created_by_api_key") or {}

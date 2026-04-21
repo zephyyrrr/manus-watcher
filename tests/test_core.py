@@ -4,9 +4,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from manus_watcher.config import GitHubRepoConfig
 from manus_watcher.correlator import Correlator
+from manus_watcher.daemon import WatcherDaemon
 from manus_watcher.events import build_branch_updated_event
 from manus_watcher.models import GitHubBranch, ManusTask
+from manus_watcher.providers.github import GitHubClient
 from manus_watcher.state_store import StateStore
 
 
@@ -52,6 +55,39 @@ class StateStoreTests(unittest.TestCase):
             store.mark_emitted(event)
             self.assertTrue(store.has_emitted(event.dedupe_key))
             store.close()
+
+
+class GitHubPrefixTests(unittest.TestCase):
+    def test_configurable_branch_prefixes_match_multiple_prefixes(self) -> None:
+        config = GitHubRepoConfig(
+            owner="octocat",
+            name="hello-world",
+            token="token",
+            branch_prefix="manus/",
+            branch_prefixes=("manus/", "feat/"),
+        )
+        client = GitHubClient(config)
+        self.assertTrue(any("manus/feature".startswith(prefix) for prefix in config.watched_branch_prefixes))
+        self.assertTrue(any("feat/feature".startswith(prefix) for prefix in config.watched_branch_prefixes))
+        self.assertFalse(any("fix/feature".startswith(prefix) for prefix in config.watched_branch_prefixes))
+        self.assertEqual(client.compare_url("feat/feature"), "https://github.com/octocat/hello-world/compare/main...feat/feature")
+
+
+class WaitingClassifierTests(unittest.TestCase):
+    def test_classifier_prefers_credentials_on_keyword_match(self) -> None:
+        daemon = WatcherDaemon.__new__(WatcherDaemon)
+        classification = daemon._classify_waiting_message("Please provide the AWS token so I can continue.", "messageAskUser")
+        self.assertEqual(classification, "credential-needed")
+
+    def test_classifier_treats_plain_question_as_content(self) -> None:
+        daemon = WatcherDaemon.__new__(WatcherDaemon)
+        classification = daemon._classify_waiting_message("Should I refactor the parser or keep the current layout?", "messageAskUser")
+        self.assertEqual(classification, "content-question")
+
+    def test_classifier_defaults_to_credentials_for_non_message_waits(self) -> None:
+        daemon = WatcherDaemon.__new__(WatcherDaemon)
+        classification = daemon._classify_waiting_message("Approve sending the email.", "gmailSendAction")
+        self.assertEqual(classification, "credential-needed")
 
 
 if __name__ == "__main__":

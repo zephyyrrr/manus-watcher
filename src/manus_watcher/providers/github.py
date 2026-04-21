@@ -32,7 +32,7 @@ class GitHubClient:
             if not isinstance(item, dict):
                 continue
             branch_name = str(item.get("name", ""))
-            if not branch_name.startswith(self.config.branch_prefix):
+            if not any(branch_name.startswith(prefix) for prefix in self.config.watched_branch_prefixes):
                 continue
             sha = str(((item.get("commit") or {}).get("sha")) or "")
             compare_url = self.compare_url(branch_name)

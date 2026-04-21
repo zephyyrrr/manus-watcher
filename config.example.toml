@@ -21,5 +21,6 @@ owner = "a-programmers-programmer"
 name = "manus-watcher"
 token = "${GITHUB_PAT}"
 branch_prefix = "manus/"
+branch_prefixes = ["manus/", "feat/"]
 poll_interval_seconds = 30
 base_branch = "main"

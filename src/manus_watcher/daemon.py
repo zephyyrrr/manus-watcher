@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from dataclasses import dataclass
 
@@ -17,6 +18,12 @@ from manus_watcher.notifications import NotificationDispatcher
 from manus_watcher.providers.github import GitHubClient
 from manus_watcher.providers.manus import ManusClient
 from manus_watcher.state_store import StateStore
+
+
+CREDENTIAL_REGEX = re.compile(
+    r"\b(pat|api key|password|oauth|2fa|token|secret|aws|stripe|credential|log in|login|sign in)\b",
+    re.IGNORECASE,
+)
 
 
 @dataclass(slots=True)
@@ -36,6 +43,7 @@ class WatcherDaemon:
         self.dispatcher = NotificationDispatcher(
             prompt_directory=config.prompt_directory,
             windows_toast=config.notifications.windows_toast,
+            primary_repo=config.github_repositories[0] if config.github_repositories else None,
         )
 
     def close(self) -> None:
@@ -60,14 +68,12 @@ class WatcherDaemon:
         for repository_name, branches in snapshot.branches_by_repo.items():
             for branch in branches:
                 previous = self.store.get_branch_state(repository_name, branch.name)
-                if previous is None:
-                    self.store.upsert_branch_state(branch)
-                    continue
-                if previous["sha"] != branch.sha:
+                branch_head_changed = previous is None or previous["sha"] != branch.sha
+                if branch_head_changed:
                     event = build_branch_updated_event(branch)
                     if not self.store.has_emitted(event.dedupe_key):
                         events.append(event)
-                    self.store.upsert_branch_state(branch)
+                self.store.upsert_branch_state(branch)
 
         for event in events:
             self._emit_event(event)
@@ -92,9 +98,40 @@ class WatcherDaemon:
             branches_by_repo[client.config.full_name] = client.list_manus_branches()
         return PollSnapshot(tasks=tasks, branches_by_repo=branches_by_repo)
 
+    def _classify_waiting_message(self, waiting_message: str, waiting_for_event_type: str) -> str:
+        event_type = waiting_for_event_type.strip().lower()
+        if event_type and event_type not in {"messageaskuser", "message_ask_user", "message-ask-user"}:
+            return "credential-needed"
+        if not waiting_message.strip():
+            return "credential-needed"
+        if CREDENTIAL_REGEX.search(waiting_message):
+            return "credential-needed"
+        return "content-question"
+
+    def _build_waiting_event(self, task: ManusTask, context) -> WatchEvent:
+        waiting_message = ""
+        waiting_description = ""
+        waiting_for_event_type = ""
+        try:
+            waiting_details = self.manus_client.get_waiting_details(task.id)
+            waiting_message = waiting_details.get("combined_text", "")
+            waiting_description = waiting_details.get("waiting_description", "")
+            waiting_for_event_type = waiting_details.get("waiting_for_event_type", "")
+        except Exception as exc:  # noqa: BLE001
+            self.logger.warning("Failed to retrieve waiting details for task %s: %s", task.id, exc)
+        classification = self._classify_waiting_message(waiting_message, waiting_for_event_type)
+        return build_task_waiting_event(
+            task,
+            context,
+            classification=classification,
+            waiting_message=waiting_message,
+            waiting_for_event_type=waiting_for_event_type,
+            waiting_description=waiting_description,
+        )
+
     def _event_for_task(self, task: ManusTask, context) -> WatchEvent | None:
         if task.status == "waiting":
-            return build_task_waiting_event(task, context)
+            return self._build_waiting_event(task, context)
         if task.status == "error":
             return build_task_error_event(task, context)
         if task.status == "stopped":

@@ -25,6 +25,7 @@ classifiers = [
 
 [project.scripts]
 manus-watcher = "manus_watcher.cli:main"
+manus-reply = "manus_watcher.reply:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}

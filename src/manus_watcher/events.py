@@ -9,18 +9,42 @@ INFO_SEVERITY = "info"
 SUCCESS_SEVERITY = "success"
 
 
-def build_task_waiting_event(task: ManusTask, context: CorrelatedContext | None = None) -> WatchEvent:
+def build_task_waiting_event(
+    task: ManusTask,
+    context: CorrelatedContext | None = None,
+    *,
+    classification: str,
+    waiting_message: str = "",
+    waiting_for_event_type: str = "",
+    waiting_description: str = "",
+) -> WatchEvent:
     target = f" for {context.repository_full_name}" if context and context.repository_full_name else ""
+    if classification == "credential-needed":
+        body = f"A waiting task likely needs credentials or confirmation. Run `manus-reply {task.id}` and enter the response with hidden input."
+    else:
+        body = "A waiting task asked a content question. A draft response will be prepared in the prompt file for review."
+    metadata = {
+        "task_id": task.id,
+        "status": task.status,
+        "updated_at": task.updated_at,
+        "classification": classification,
+    }
+    if waiting_for_event_type:
+        metadata["waiting_for_event_type"] = waiting_for_event_type
+    if waiting_description:
+        metadata["waiting_description"] = waiting_description
+    if waiting_message:
+        metadata["waiting_message"] = waiting_message
     return WatchEvent(
         event_type="task_waiting",
         dedupe_key=f"task_waiting:{task.id}:{task.updated_at}",
         title=f"Manus task is waiting{target}",
-        body=f"{task.title} entered waiting state and likely needs your input, credential, or confirmation.",
+        body=body,
         severity=WAITING_SEVERITY,
         task=task,
         context=context,
         action_url=task.task_url,
-        metadata={"task_id": task.id, "status": task.status, "updated_at": task.updated_at},
+        metadata=metadata,
     )
 
 
@@ -57,8 +81,8 @@ def build_branch_updated_event(branch: GitHubBranch) -> WatchEvent:
     return WatchEvent(
         event_type="branch_updated",
         dedupe_key=f"branch_updated:{branch.repository_full_name}:{branch.name}:{branch.sha}",
-        title="A Manus branch advanced",
-        body=f"{branch.repository_full_name}:{branch.name} moved to {branch.sha[:10]}.",
+        title="A watched branch advanced",
+        body=f"{branch.repository_full_name}:{branch.name} moved to {branch.sha[:10]}. An automated review will be prepared when possible.",
         severity=INFO_SEVERITY,
         branch=branch,
         action_url=branch.compare_url or branch.html_url,
