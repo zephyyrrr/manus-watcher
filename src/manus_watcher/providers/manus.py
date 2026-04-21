@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 
 import requests
@@ -48,7 +49,7 @@ class ManusClient:
             raise RuntimeError(f"Task detail payload missing task object for {task_id}")
         return self._normalize_task(task)
 
-    def get_waiting_details(self, task_id: str) -> dict[str, str]:
+    def list_messages(self, task_id: str) -> list[dict[str, Any]]:
         response = self.session.get(
             self._url("/v2/task.listMessages"),
             params={"task_id": task_id, "limit": 50, "order": "desc"},
@@ -57,14 +58,19 @@ class ManusClient:
         response.raise_for_status()
         payload = response.json()
         messages = payload.get("messages", [])
+        return [item for item in messages if isinstance(item, dict)]
+
+    def get_waiting_details(self, task_id: str) -> dict[str, Any]:
+        messages = self.list_messages(task_id)
         waiting_description = ""
         waiting_for_event_type = ""
         assistant_message = ""
+        assistant_signature = ""
+        assistant_index = -1
         user_message = ""
+        user_index = -1
 
-        for item in messages:
-            if not isinstance(item, dict):
-                continue
+        for index, item in enumerate(messages):
             status_update = item.get("status_update")
             if isinstance(status_update, dict) and str(status_update.get("agent_status", "")) == "waiting" and not waiting_description:
                 status_detail = status_update.get("status_detail") or {}
@@ -78,11 +84,16 @@ class ManusClient:
                 assistant_payload = item.get("assistant_message")
                 if isinstance(assistant_payload, dict):
                     assistant_message = str(assistant_payload.get("content", "") or "").strip()
+                    if assistant_message:
+                        assistant_signature = self._message_signature(item, assistant_payload, assistant_message, index)
+                        assistant_index = index
 
             if not user_message:
                 user_payload = item.get("user_message")
                 if isinstance(user_payload, dict):
                     user_message = str(user_payload.get("content", "") or "").strip()
+                    if user_message:
+                        user_index = index
 
             if waiting_description and assistant_message and user_message:
                 break
@@ -96,9 +107,35 @@ class ManusClient:
             "waiting_description": waiting_description,
             "waiting_for_event_type": waiting_for_event_type,
             "assistant_message": assistant_message,
+            "assistant_signature": assistant_signature,
+            "assistant_index": assistant_index,
             "user_message": user_message,
+            "user_index": user_index,
             "combined_text": "\n\n".join(combined_parts).strip(),
         }
+
+    @staticmethod
+    def _message_signature(
+        item: dict[str, Any],
+        message_payload: dict[str, Any],
+        message_text: str,
+        index: int,
+    ) -> str:
+        for candidate in (
+            item.get("id"),
+            item.get("message_id"),
+            message_payload.get("id"),
+            message_payload.get("message_id"),
+        ):
+            if candidate:
+                return str(candidate)
+
+        created_at = message_payload.get("created_at") or item.get("created_at")
+        if created_at:
+            return f"assistant:{created_at}"
+
+        digest = hashlib.sha256(message_text.encode("utf-8")).hexdigest()[:16]
+        return f"assistant:{index}:{digest}"
 
     @staticmethod
     def _normalize_task(item: dict[str, Any]) -> ManusTask:

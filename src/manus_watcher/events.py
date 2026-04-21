@@ -17,17 +17,31 @@ def build_task_waiting_event(
     waiting_message: str = "",
     waiting_for_event_type: str = "",
     waiting_description: str = "",
+    detected_while_running: bool = False,
+    dedupe_token: str | None = None,
 ) -> WatchEvent:
     target = f" for {context.repository_full_name}" if context and context.repository_full_name else ""
-    if classification == "credential-needed":
-        body = f"A waiting task likely needs credentials or confirmation. Run `manus-reply {task.id}` and enter the response with hidden input."
+    if detected_while_running:
+        title = f"Manus task appears blocked mid-run{target}"
+        if classification == "credential-needed":
+            body = (
+                f"A running task emitted a new assistant message that likely needs credentials or confirmation. "
+                f"Run `manus-reply {task.id}` and enter the response with hidden input."
+            )
+        else:
+            body = "A running task asked a content question mid-run. A draft response will be prepared in the prompt file for review."
     else:
-        body = "A waiting task asked a content question. A draft response will be prepared in the prompt file for review."
+        title = f"Manus task is waiting{target}"
+        if classification == "credential-needed":
+            body = f"A waiting task likely needs credentials or confirmation. Run `manus-reply {task.id}` and enter the response with hidden input."
+        else:
+            body = "A waiting task asked a content question. A draft response will be prepared in the prompt file for review."
     metadata = {
         "task_id": task.id,
         "status": task.status,
         "updated_at": task.updated_at,
         "classification": classification,
+        "detected_while_running": detected_while_running,
     }
     if waiting_for_event_type:
         metadata["waiting_for_event_type"] = waiting_for_event_type
@@ -37,8 +51,8 @@ def build_task_waiting_event(
         metadata["waiting_message"] = waiting_message
     return WatchEvent(
         event_type="task_waiting",
-        dedupe_key=f"task_waiting:{task.id}:{task.updated_at}",
-        title=f"Manus task is waiting{target}",
+        dedupe_key=f"task_waiting:{task.id}:{dedupe_token or task.updated_at}",
+        title=title,
         body=body,
         severity=WAITING_SEVERITY,
         task=task,

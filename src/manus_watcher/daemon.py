@@ -4,6 +4,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass
+from typing import Any
 
 from manus_watcher.config import WatcherConfig
 from manus_watcher.correlator import Correlator
@@ -22,6 +23,13 @@ from manus_watcher.state_store import StateStore
 
 CREDENTIAL_REGEX = re.compile(
     r"\b(pat|api key|password|oauth|2fa|token|secret|aws|stripe|credential|log in|login|sign in)\b",
+    re.IGNORECASE,
+)
+RUNNING_BLOCK_REGEX = re.compile(
+    r"\b(blocked|waiting for|please (?:provide|confirm|approve|authorize|share)|"
+    r"can you|could you|would you|do you want me to|should i|"
+    r"authentication|authenticate|auth prompt|login|log in|sign in|"
+    r"token|pat|password|credential|secret|2fa|otp|captcha|consent|approval)\b",
     re.IGNORECASE,
 )
 
@@ -108,15 +116,38 @@ class WatcherDaemon:
             return "credential-needed"
         return "content-question"
 
-    def _build_waiting_event(self, task: ManusTask, context) -> WatchEvent:
+    def _looks_like_running_task_block(self, waiting_details: dict[str, Any]) -> bool:
+        assistant_message = str(waiting_details.get("assistant_message", "") or "").strip()
+        if not assistant_message:
+            return False
+
+        assistant_index = waiting_details.get("assistant_index", -1)
+        user_index = waiting_details.get("user_index", -1)
+        if isinstance(assistant_index, int) and isinstance(user_index, int) and user_index >= 0 and assistant_index > user_index:
+            return False
+
+        return RUNNING_BLOCK_REGEX.search(assistant_message) is not None
+
+    def _build_waiting_event(
+        self,
+        task: ManusTask,
+        context,
+        *,
+        waiting_details: dict[str, Any] | None = None,
+        detected_while_running: bool = False,
+    ) -> WatchEvent:
         waiting_message = ""
         waiting_description = ""
         waiting_for_event_type = ""
+        dedupe_token = str(task.updated_at)
         try:
-            waiting_details = self.manus_client.get_waiting_details(task.id)
-            waiting_message = waiting_details.get("combined_text", "")
-            waiting_description = waiting_details.get("waiting_description", "")
-            waiting_for_event_type = waiting_details.get("waiting_for_event_type", "")
+            if waiting_details is None:
+                waiting_details = self.manus_client.get_waiting_details(task.id)
+            waiting_message = str(waiting_details.get("combined_text", "") or "")
+            waiting_description = str(waiting_details.get("waiting_description", "") or "")
+            waiting_for_event_type = str(waiting_details.get("waiting_for_event_type", "") or "")
+            if detected_while_running:
+                dedupe_token = str(waiting_details.get("assistant_signature", "") or task.updated_at)
         except Exception as exc:  # noqa: BLE001
             self.logger.warning("Failed to retrieve waiting details for task %s: %s", task.id, exc)
         classification = self._classify_waiting_message(waiting_message, waiting_for_event_type)
@@ -127,11 +158,26 @@ class WatcherDaemon:
             waiting_message=waiting_message,
             waiting_for_event_type=waiting_for_event_type,
             waiting_description=waiting_description,
+            detected_while_running=detected_while_running,
+            dedupe_token=dedupe_token,
         )
 
     def _event_for_task(self, task: ManusTask, context) -> WatchEvent | None:
         if task.status == "waiting":
             return self._build_waiting_event(task, context)
+        if task.status == "running":
+            try:
+                waiting_details = self.manus_client.get_waiting_details(task.id)
+            except Exception as exc:  # noqa: BLE001
+                self.logger.warning("Failed to inspect running task %s for blocked assistant messages: %s", task.id, exc)
+            else:
+                if self._looks_like_running_task_block(waiting_details):
+                    return self._build_waiting_event(
+                        task,
+                        context,
+                        waiting_details=waiting_details,
+                        detected_while_running=True,
+                    )
         if task.status == "error":
             return build_task_error_event(task, context)
         if task.status == "stopped":
