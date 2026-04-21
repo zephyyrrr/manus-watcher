@@ -1,0 +1,25 @@
+[manus]
+api_key = "${MANUS_API_KEY}"
+base_url = "https://api.manus.ai"
+poll_interval_seconds = 30
+recent_task_limit = 50
+scope = "standard"
+
+[notifications]
+open_browser_on_waiting = true
+open_browser_on_branch_update = false
+open_browser_on_error = true
+windows_toast = true
+
+[paths]
+state_db_path = "~/.manus-watcher/state.db"
+prompt_directory = "~/.manus-watcher/prompts"
+log_directory = "~/.manus-watcher/logs"
+
+[[github.repositories]]
+owner = "a-programmers-programmer"
+name = "manus-watcher"
+token = "${GITHUB_PAT}"
+branch_prefix = "manus/"
+poll_interval_seconds = 30
+base_branch = "main"

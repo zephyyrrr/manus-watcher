@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "manus-watcher"
+version = "0.1.0"
+description = "A Windows-first local daemon that watches Manus task status and GitHub manus/* branches."
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [
+  { name = "Manus AI" }
+]
+license = { text = "MIT" }
+dependencies = [
+  "requests>=2.31.0"
+]
+keywords = ["manus", "github", "watcher", "windows", "daemon", "notifications"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Operating System :: Microsoft :: Windows",
+  "License :: OSI Approved :: MIT License"
+]
+
+[project.scripts]
+manus-watcher = "manus_watcher.cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
