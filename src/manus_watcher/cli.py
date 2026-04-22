@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import argparse
-import getpass
 import logging
 import sys
 from pathlib import Path
 
 from manus_watcher.config import DEFAULT_CONFIG_PATH, ConfigError, load_config
-from manus_watcher.daemon import WatcherDaemon
+from manus_watcher.daemon import AutonomousDaemon
+from manus_watcher.notify import make_notifier
 from manus_watcher.providers.github import GitHubClient
 from manus_watcher.providers.manus import ManusClient
 
@@ -45,7 +45,7 @@ base_branch = \"main\"
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="manus-watcher", description="Watch Manus tasks and GitHub manus/* branches.")
+    parser = argparse.ArgumentParser(prog="manus-watcher", description="Autonomous Manus task daemon.")
     parser.add_argument("--config", default=str(DEFAULT_CONFIG_PATH), help="Path to the TOML configuration file.")
     parser.add_argument("--env-file", default=".env", help="Path to the optional environment file.")
     parser.add_argument("--log-level", default="INFO", help="Logging level, such as INFO or DEBUG.")
@@ -55,6 +55,17 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers.add_parser("run-once", help="Run one polling cycle and exit.")
     subparsers.add_parser("validate", help="Validate Manus and GitHub access.")
     subparsers.add_parser("init", help="Create sample config and env files in the current directory.")
+    subparsers.add_parser("status", help="Live TUI display (claw-status).")
+    subparsers.add_parser("web", help="Start localhost:7777 web status server.")
+    cred_parser = subparsers.add_parser("credentials", help="Manage keyring credentials.")
+    cred_sub = cred_parser.add_subparsers(dest="cred_command", required=True)
+    add_p = cred_sub.add_parser("add", help="Add a credential to the keyring and map it in credentials.json.")
+    add_p.add_argument("name", help="Logical credential name, e.g. github_pat")
+    cred_sub.add_parser("list", help="List configured credential names.")
+
+    nonce_parser = subparsers.add_parser("register-nonce", help="Associate a spawn-id nonce with a Manus task id.")
+    nonce_parser.add_argument("task_id")
+    nonce_parser.add_argument("nonce")
     return parser
 
 
@@ -87,46 +98,76 @@ def validate_access(config_path: Path, env_path: Path) -> int:
     return 0
 
 
-def run_once(config_path: Path, env_path: Path) -> int:
+def _daemon(config_path: Path, env_path: Path) -> AutonomousDaemon:
     config = load_config(config_path, env_path)
-    daemon = WatcherDaemon(config)
-    try:
-        events = daemon.poll_once()
-    finally:
-        daemon.close()
-    print(f"Polling cycle complete. Emitted {len(events)} event(s).")
-    for event in events:
-        print(f"- {event.event_type}: {event.title}")
+    notifier = make_notifier()
+    return AutonomousDaemon(config, notifier=notifier)
+
+
+def run_once(config_path: Path, env_path: Path) -> int:
+    daemon = _daemon(config_path, env_path)
+    status = daemon.poll_once()
+    print(f"Polling cycle complete. {len(status.get('tasks', {}))} task(s) in status.")
     return 0
 
 
 def run_forever(config_path: Path, env_path: Path) -> int:
-    config = load_config(config_path, env_path)
-    daemon = WatcherDaemon(config)
-    try:
-        daemon.run_forever()
-    finally:
-        daemon.close()
+    daemon = _daemon(config_path, env_path)
+    daemon.run_forever()
     return 0
 
 
-def prompt_for_pat_if_needed() -> None:
-    if not sys.stdin.isatty():
-        return
-    if Path(".env").exists():
-        return
-    answer = input("Create a local .env template now? [Y/n] ").strip().lower()
-    if answer in {"", "y", "yes"}:
-        Path(".env").write_text(SAMPLE_ENV, encoding="utf-8")
-        print("A local .env template has been created. You should enter your PAT and Manus API key before validation.")
+def credentials_add(name: str) -> int:
+    try:
+        import keyring  # type: ignore
+    except ImportError:
+        print("keyring package not installed. Run: pip install keyring", file=sys.stderr)
+        return 2
+    import getpass as gp
+    service = f"manus-watcher"
+    value = gp.getpass(f"Enter secret for {name!r} (hidden): ")
+    if not value.strip():
+        print("empty, aborted.")
+        return 1
+    keyring.set_password(service, name, value)
+    value = "\x00" * len(value)  # noqa: F841  (best-effort wipe)
+    import json
+    creds_path = Path.home() / ".manus-watcher" / "credentials.json"
+    creds_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        existing = json.loads(creds_path.read_text(encoding="utf-8")) if creds_path.exists() else {}
+    except Exception:
+        existing = {}
+    existing[name] = f"{service}:{name}"
+    creds_path.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+    print(f"Stored {name!r} in keyring and mapped in {creds_path}")
+    return 0
 
 
-def maybe_prompt_for_git_pat() -> None:
-    if not sys.stdin.isatty():
-        return
-    if "GITHUB_PAT" in sys.argv or "--env-file" in sys.argv:
-        return
-    _ = getpass.getpass("If you need a GitHub PAT for local validation, enter it in .env instead of pasting it into shell history. Press Enter to continue. ")
+def credentials_list() -> int:
+    import json
+    creds_path = Path.home() / ".manus-watcher" / "credentials.json"
+    if not creds_path.exists():
+        print("(no credentials configured)")
+        return 0
+    try:
+        data = json.loads(creds_path.read_text(encoding="utf-8"))
+    except Exception:
+        print("credentials.json unreadable")
+        return 1
+    if not data:
+        print("(no credentials configured)")
+        return 0
+    for k, v in data.items():
+        print(f"{k}\t-> keyring ref: {v}")
+    return 0
+
+
+def register_nonce(task_id: str, nonce: str, config_path: Path, env_path: Path) -> int:
+    daemon = _daemon(config_path, env_path)
+    daemon.register_spawn_nonce(task_id, nonce)
+    print(f"Registered nonce for task {task_id}")
+    return 0
 
 
 def main() -> int:
@@ -139,15 +180,27 @@ def main() -> int:
 
     try:
         if args.command == "init":
-            prompt_for_pat_if_needed()
             return init_files(config_path, env_path)
         if args.command == "validate":
-            maybe_prompt_for_git_pat()
             return validate_access(config_path, env_path)
         if args.command == "run-once":
             return run_once(config_path, env_path)
         if args.command == "run":
             return run_forever(config_path, env_path)
+        if args.command == "status":
+            from manus_watcher.tui import main as tui_main
+            return tui_main()
+        if args.command == "web":
+            from manus_watcher.web import serve
+            serve()
+            return 0
+        if args.command == "credentials":
+            if args.cred_command == "add":
+                return credentials_add(args.name)
+            if args.cred_command == "list":
+                return credentials_list()
+        if args.command == "register-nonce":
+            return register_nonce(args.task_id, args.nonce, config_path, env_path)
         parser.print_help()
         return 1
     except ConfigError as exc:

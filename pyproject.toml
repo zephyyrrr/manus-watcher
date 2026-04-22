@@ -13,7 +13,9 @@ authors = [
 ]
 license = { text = "MIT" }
 dependencies = [
-  "requests>=2.31.0"
+  "requests>=2.31.0",
+  "rich>=13.0.0",
+  "keyring>=24.0.0"
 ]
 keywords = ["manus", "github", "watcher", "windows", "daemon", "notifications"]
 classifiers = [
@@ -26,6 +28,8 @@ classifiers = [
 [project.scripts]
 manus-watcher = "manus_watcher.cli:main"
 manus-reply = "manus_watcher.reply:main"
+claw-status = "manus_watcher.tui:main"
+claw-web = "manus_watcher.web:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
