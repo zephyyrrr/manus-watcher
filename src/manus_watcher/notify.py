@@ -11,7 +11,25 @@ from pathlib import Path
 
 
 OPENCLAW_GATEWAY_URL = os.environ.get("OPENCLAW_GATEWAY_URL", "ws://127.0.0.1:18789")
-DEFAULT_TARGET = os.environ.get("MANUS_WATCHER_NOTIFY_TARGET", "+16506759517")
+_CONFIG_FILE = Path.home() / ".manus-watcher" / "notify-target.txt"
+
+
+def _resolve_default_target() -> str:
+    # Priority: env var > config file > fallback
+    env_val = os.environ.get("MANUS_WATCHER_NOTIFY_TARGET")
+    if env_val:
+        return env_val.strip()
+    if _CONFIG_FILE.exists():
+        try:
+            val = _CONFIG_FILE.read_text(encoding="utf-8").strip()
+            if val:
+                return val
+        except Exception:
+            pass
+    return "+19173737277"
+
+
+DEFAULT_TARGET = _resolve_default_target()
 
 
 def send_whatsapp(text: str, *, target: str = DEFAULT_TARGET) -> bool:
